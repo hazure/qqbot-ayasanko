@@ -25,6 +25,8 @@ curl -fsSL https://raw.githubusercontent.com/hazure/qqbot-ayasanko/main/install.
 - **非 root**：用户级服务 `~/.config/systemd/user/qqbot-ayasanko.service`，`systemctl --user enable --now` 并尝试 `loginctl enable-linger`（注销后继续运行）；
 - 无 systemd 时降级 nohup 后台启动。重复运行幂等，不覆盖已有配置与数据。
 
+全程显示**具体进度值**（不是转圈动画）：整体百分比 + 进度条 + 当前步骤，如 `[████████░░░░░░░░░░░░] 40% (3/9) 运行时 · 下载 Bun 13.4 MB/32.0 MB 42% · 速度 8.0 MB/s · 已用时 2s`。9 步按权重推进（环境检测/系统包/运行时/获取项目/项目依赖/API 配置/生成配置/服务安装/启动验证）；下载显示已下载/总大小/速度，包管理器与 git 解析其输出的百分比，解析不到时显示当前阶段与已用时；失败时报卡在百分之几、第几步；结束汇总每步耗时与总耗时。终端下原地刷新，`curl | bash` 管道模式逐行打印百分比变化。先看效果可跑 `bash install.sh --progress-demo`（模拟数据，不改动系统）；`INSTALL_VERBOSE=1` 显示子命令原始输出。
+
 非交互（自动化预填）：
 
 ```bash
