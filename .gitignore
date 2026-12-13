@@ -1,0 +1,38 @@
+# 依赖与构建产物
+node_modules/
+dist/
+dist-cvm/
+.space-build/
+.space-build-cvm/
+.bun-cache/
+*.tsbuildinfo
+*.tsbuildinfo.*
+
+# 本地数据与用户数据（绝不上传）
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/
+.harness/
+audits/
+
+# 密钥与本地配置（绝不上传）
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json
+secrets/
+
+# 自动更新运行时目录
+.update-staging/
+.update-backup/
+
+# 日志与系统文件
+*.log
+logs/
+.DS_Store
