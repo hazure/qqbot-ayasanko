@@ -2,8 +2,11 @@
 # qqbot-ayasanko 一键部署：补依赖（含软件包安装）→ 交互填 API 节点配置 → 生成 config.json
 # → 按 root/非 root 生成 systemd 服务并自启运行。幂等：重复运行不破坏已有配置和数据。
 # 全程显示具体进度值：整体百分比 + 进度条 + 当前步骤（i/N），下载显示已下载/总大小/速度，
-# 包管理器/依赖安装解析其输出的百分比（解析不到则显示阶段与已用时），结束汇总每步耗时。
-# TTY 下原地刷新；非 TTY（curl | bash 管道）逐行打印百分比变化，不依赖光标动画。
+# 包管理器/依赖安装解析其输出的百分比（解析不到则保持真实进度、显示阶段与持续增长的已用时，
+# 不用假进度），结束汇总每步耗时。进度行按终端宽度截断（窄屏自动缩短进度条与详情，中文按
+# 2 列计宽，进度条用 ASCII），重绘节流至多 4 次/秒，避免窄终端换行后层层叠印。
+# 子命令长时间无输出会提示可能网络慢并显示其真实输出尾部；项目依赖默认源失败/停滞超时后
+# 自动换 npmmirror 镜像重试。TTY 下原地刷新；非 TTY（管道）逐行打印，不依赖光标动画。
 # 一行命令见 README「一键部署」。参数：--dir <目录>；--non-interactive 不提问；
 # --skip-service 不装服务；--skip-deps 跳过依赖安装；--dry-run 只演练；
 # --progress-demo 只演示进度展示（不改动系统）。INSTALL_VERBOSE=1 显示子命令原始输出。
@@ -35,39 +38,112 @@ STEP_TOTAL=${#STEP_NAMES[@]}
 STEP_DURATIONS=(); STEP_STATUS=()
 CUR_STEP=0; CUR_PCT=0; STEP_START_PCT=0; STEP_START_TS=0; INSTALL_START_TS=$(date +%s)
 IS_TTY=0; [ -t 1 ] && IS_TTY=1
-LAST_RENDER_KEY=""
+LAST_RENDER_KEY=""; LAST_RENDER_NORM=""; LAST_RENDER_TS=0; LAST_RENDER_MS=0
 C1=""; C2=""; CW=""; CR=""; CG=""
-if [ "$IS_TTY" = 1 ]; then C1=$'\033[1;36m'; C2=$'\033[1;33m'; CW=$'\033[1;31m'; CG=$'\033[1;32m'; CR=$'\033[0m'; fi
+# 颜色只在确认终端支持时启用：TTY + TERM 已知且非 dumb + tput 报支持颜色 + 未设 NO_COLOR。
+if [ "$IS_TTY" = 1 ] && [ -n "${TERM:-}" ] && [ "$TERM" != dumb ] && [ -z "${NO_COLOR:-}" ] \
+   && [ "$(tput colors 2>/dev/null || echo 0)" -ge 8 ] 2>/dev/null; then
+  C1=$'\033[1;36m'; C2=$'\033[1;33m'; CW=$'\033[1;31m'; CG=$'\033[1;32m'; CR=$'\033[0m'
+fi
 
 fmt_dur() { local s=$1; if [ "$s" -ge 60 ]; then printf '%dm%02ds' $((s/60)) $((s%60)); else printf '%ds' "$s"; fi; }
 human_bytes() { awk -v b="$1" 'BEGIN{ split("B KB MB GB",u," "); i=1; while(b>=1024 && i<4){b/=1024;i++} printf (i==1?"%d %s":"%.1f %s"), b, u[i] }'; }
-bar() { # bar 百分比 → 20 格进度条
-  local pct=$1 filled=$(( $1 * 20 / 100 )) i out=""
-  [ "$filled" -gt 20 ] && filled=20
-  for ((i=0;i<filled;i++)); do out="${out}█"; done
-  for ((i=filled;i<20;i++)); do out="${out}░"; done
+now_ms() { local t; t=$(date +%s%3N 2>/dev/null); case "$t" in *[!0-9]*|'') echo $(( $(date +%s) * 1000 )) ;; *) echo "$t" ;; esac; }
+term_cols() { # 终端宽度：优先 $COLUMNS（可手动指定/测试），其次 tput，最后 80；钳制 20-200
+  local c="${COLUMNS:-}"
+  case "$c" in ''|*[!0-9]*) c=$(tput cols 2>/dev/null || echo 80) ;; esac
+  case "$c" in ''|*[!0-9]*) c=80 ;; esac
+  [ "$c" -lt 20 ] && c=20; [ "$c" -gt 200 ] && c=200
+  echo "$c"
+}
+# 显示宽度/截断：与 locale 无关的 UTF-8 字节解码（C locale 下 bash 按字节切片，
+# 直接用 ${#s} 会切碎中文）。中文等宽字符按 2 列计，其余 1 列。内联解码避免逐字子进程。
+disp_width() {
+  local LC_ALL=C; local s="$1" i=0 total=0 b0 len cp w
+  local -a bytes; read -ra bytes <<< "$(printf '%s' "$s" | od -An -tu1 | tr '\n' ' ')"
+  while [ "$i" -lt "${#bytes[@]}" ]; do
+    b0=${bytes[$i]}
+    if [ "$b0" -lt 128 ]; then len=1; cp=$b0
+    elif [ "$b0" -lt 224 ]; then len=2; cp=$(( (b0 & 31) * 64 + (${bytes[$((i+1))]:-128} & 63) ))
+    elif [ "$b0" -lt 240 ]; then len=3; cp=$(( (b0 & 15) * 4096 + (${bytes[$((i+1))]:-128} & 63) * 64 + (${bytes[$((i+2))]:-128} & 63) ))
+    else len=4; cp=$(( (b0 & 7) * 262144 + (${bytes[$((i+1))]:-128} & 63) * 4096 + (${bytes[$((i+2))]:-128} & 63) * 64 + (${bytes[$((i+3))]:-128} & 63) ))
+    fi
+    if { [ "$cp" -ge 4352 ] && [ "$cp" -le 4607 ]; } || [ "$cp" -ge 11904 ] \
+       || { [ "$cp" -ge 12288 ] && [ "$cp" -le 12351 ]; } \
+       || { [ "$cp" -ge 65280 ] && [ "$cp" -le 65376 ]; }; then w=2; else w=1; fi
+    total=$((total + w)); i=$((i + len))
+  done
+  echo "$total"
+}
+truncate_disp() { # truncate_disp 字符串 最大显示宽度 → 按显示宽度截断（不切碎多字节字符）
+  local LC_ALL=C; local s="$1" max="$2" i=0 total=0 b0 len cp w out=""
+  [ "$max" -lt 1 ] && max=1
+  local -a bytes; read -ra bytes <<< "$(printf '%s' "$s" | od -An -tu1 | tr '\n' ' ')"
+  while [ "$i" -lt "${#bytes[@]}" ]; do
+    b0=${bytes[$i]}
+    if [ "$b0" -lt 128 ]; then len=1; cp=$b0
+    elif [ "$b0" -lt 224 ]; then len=2; cp=$(( (b0 & 31) * 64 + (${bytes[$((i+1))]:-128} & 63) ))
+    elif [ "$b0" -lt 240 ]; then len=3; cp=$(( (b0 & 15) * 4096 + (${bytes[$((i+1))]:-128} & 63) * 64 + (${bytes[$((i+2))]:-128} & 63) ))
+    else len=4; cp=$(( (b0 & 7) * 262144 + (${bytes[$((i+1))]:-128} & 63) * 4096 + (${bytes[$((i+2))]:-128} & 63) * 64 + (${bytes[$((i+3))]:-128} & 63) ))
+    fi
+    if { [ "$cp" -ge 4352 ] && [ "$cp" -le 4607 ]; } || [ "$cp" -ge 11904 ] \
+       || { [ "$cp" -ge 12288 ] && [ "$cp" -le 12351 ]; } \
+       || { [ "$cp" -ge 65280 ] && [ "$cp" -le 65376 ]; }; then w=2; else w=1; fi
+    [ $((total + w)) -gt "$max" ] && break
+    total=$((total + w)); out="${out}${s:i:len}"; i=$((i + len))
+  done
+  printf '%s' "$out"
+}
+bar_width_for() { # 按终端宽度选进度条格数：窄屏自动变短
+  local cols=$1
+  if [ "$cols" -ge 90 ]; then echo 20
+  elif [ "$cols" -ge 70 ]; then echo 12
+  elif [ "$cols" -ge 55 ]; then echo 8
+  else echo 6; fi
+}
+bar() { # bar 百分比 [格数] → ASCII 进度条（# 已完成 / - 未完成，避免块字符宽度与颜色问题）
+  local pct=$1 width="${2:-20}" filled i out=""
+  filled=$(( pct * width / 100 ))
+  [ "$filled" -gt "$width" ] && filled=$width; [ "$filled" -lt 0 ] && filled=0
+  for ((i=0;i<filled;i++)); do out="${out}#"; done
+  for ((i=filled;i<width;i++)); do out="${out}-"; done
   printf '%s' "$out"
 }
 render_progress() { # render_progress 整体百分比 子信息 [force]
   local pct=$1 sub="${2:-}" force="${3:-}" key
   [ "$pct" -gt 100 ] && pct=100; [ "$pct" -lt 0 ] && pct=0
   CUR_PCT=$pct
+  # 节流：百分比/步骤/子信息（含已用时秒数）全不变时不重绘；非 force 重绘至多 4 次/秒。
+  key="$pct|$CUR_STEP|$sub"
+  if [ "$force" != force ]; then
+    [ "$key" = "$LAST_RENDER_KEY" ] && return 0
+    local ms; ms=$(now_ms)
+    [ $((ms - LAST_RENDER_MS)) -lt 250 ] && return 0
+  fi
   local name=""; [ "$CUR_STEP" -ge 1 ] && name="${STEP_NAMES[$((CUR_STEP-1))]}"
-  local line="[$(bar "$pct")] ${pct}% (${CUR_STEP}/${STEP_TOTAL}) ${name}"
-  [ -n "$sub" ] && line="$line · $sub"
+  local cols; cols=$(term_cols)
+  local bw; bw=$(bar_width_for "$cols")
+  local line
+  if [ "$cols" -ge 70 ]; then
+    line="[$(bar "$pct" "$bw")] ${pct}% (${CUR_STEP}/${STEP_TOTAL}) ${name}"
+    [ -n "$sub" ] && line="$line · $sub"
+  else
+    # 窄屏：只留进度条+百分比+步骤+已用时/停滞提示，去掉子任务详情，绝不超宽换行。
+    local keep=""
+    if [[ "$sub" =~ 无输出\ ([0-9]+)s ]]; then keep=" 无输出${BASH_REMATCH[1]}s"
+    elif [[ "$sub" =~ 已用时\ ([0-9]+)s ]]; then keep=" $(fmt_dur "${BASH_REMATCH[1]}")"; fi
+    line="[$(bar "$pct" "$bw")] ${pct}% ${CUR_STEP}/${STEP_TOTAL} ${name}${keep}"
+  fi
+  line=$(truncate_disp "$line" $((cols - 1)))
+  LAST_RENDER_KEY="$key"; LAST_RENDER_MS=$(now_ms)
   if [ "$IS_TTY" = 1 ]; then
     printf '\r\033[K%s%s%s' "$C1" "$line" "$CR"
   else
-    # 管道模式：百分比变化、或子信息中的已用时每 5 秒变化时逐行打印（不刷屏、不靠动画）
-    key="$pct|$CUR_STEP|$sub"
-    if [ "$force" = force ] || [ "$key" != "$LAST_RENDER_KEY" ]; then
-      # 子信息只含已用时秒数时按 5 秒节流：把秒数归一化后再比较
-      local norm; norm=$(printf '%s' "$key" | sed -E 's/已用时 [0-9]+s/已用时 Ns/')
-      if [ "$force" = force ] || [ "$norm" != "${LAST_RENDER_NORM:-}" ] || [ $(( $(date +%s) - ${LAST_RENDER_TS:-0} )) -ge 5 ]; then
-        printf '%s\n' "$line"; LAST_RENDER_NORM="$norm"; LAST_RENDER_TS=$(date +%s)
-      fi
+    # 管道模式：逐行打印；仅已用时秒数变化时按 5 秒节流（不刷屏、不靠动画）
+    local norm; norm=$(printf '%s' "$key" | sed -E 's/已用时 [0-9]+s/已用时 Ns/; s/无输出 [0-9]+s/无输出 Ns/')
+    if [ "$force" = force ] || [ "$norm" != "$LAST_RENDER_NORM" ] || [ $(( $(date +%s) - LAST_RENDER_TS )) -ge 5 ]; then
+      printf '%s\n' "$line"; LAST_RENDER_NORM="$norm"; LAST_RENDER_TS=$(date +%s)
     fi
-    LAST_RENDER_KEY="$key"
   fi
 }
 clear_progress_line() { [ "$IS_TTY" = 1 ] && printf '\r\033[K'; }
@@ -99,69 +175,126 @@ step_done() { # step_done [状态说明]
   STEP_DURATIONS[$((CUR_STEP-1))]=$dur; STEP_STATUS[$((CUR_STEP-1))]="${1:-完成}"
   CUR_PCT=$((STEP_START_PCT + w))
   clear_progress_line
-  printf '%s[install]%s [%s] %s%% (%s/%s) %s ✓ %s（本步 %s）\n' \
-    "$CG" "$CR" "$(bar "$CUR_PCT")" "$CUR_PCT" "$CUR_STEP" "$STEP_TOTAL" \
-    "${STEP_NAMES[$((CUR_STEP-1))]}" "${1:-完成}" "$(fmt_dur "$dur")"
-  LAST_RENDER_KEY=""; LAST_RENDER_NORM=""
+  local cols; cols=$(term_cols)
+  local line="[install] [$(bar "$CUR_PCT" "$(bar_width_for "$cols")")] ${CUR_PCT}% (${CUR_STEP}/${STEP_TOTAL}) ${STEP_NAMES[$((CUR_STEP-1))]} ✓ ${1:-完成}（本步 $(fmt_dur "$dur")）"
+  printf '%s%s%s\n' "$CG" "$(truncate_disp "$line" $((cols - 1)))" "$CR"
+  LAST_RENDER_KEY=""; LAST_RENDER_NORM=""; LAST_RENDER_MS=0
 }
 progress_summary() {
   local total=$(( $(date +%s) - INSTALL_START_TS )) i
   clear_progress_line
-  printf '%s[install]%s [%s] 100%% (%s/%s) 全部完成，总耗时 %s\n' "$CG" "$CR" "$(bar 100)" "$STEP_TOTAL" "$STEP_TOTAL" "$(fmt_dur "$total")"
+  local cols; cols=$(term_cols)
+  local line="[install] [$(bar 100 "$(bar_width_for "$cols")")] 100% (${STEP_TOTAL}/${STEP_TOTAL}) 全部完成，总耗时 $(fmt_dur "$total")"
+  printf '%s%s%s\n' "$CG" "$(truncate_disp "$line" $((cols - 1)))" "$CR"
   for ((i=0;i<STEP_TOTAL;i++)); do
-    printf '  %s/%s %-12s %6s  %s\n' "$((i+1))" "$STEP_TOTAL" "${STEP_NAMES[$i]}" \
-      "$(fmt_dur "${STEP_DURATIONS[$i]:-0}")" "${STEP_STATUS[$i]:-完成}"
+    line=$(printf '  %s/%s %s %s  %s' "$((i+1))" "$STEP_TOTAL" "${STEP_NAMES[$i]}" \
+      "$(fmt_dur "${STEP_DURATIONS[$i]:-0}")" "${STEP_STATUS[$i]:-完成}")
+    printf '%s\n' "$(truncate_disp "$line" $((cols - 1)))"
   done
 }
 
 # 子命令进度：解析输出中的百分比（apt/dnf 的 NN%、pacman/apk 的 (n/m)、git 的 Receiving objects: NN%），
-# 解析不到时显示当前阶段（最后一行）+ 已用时，绝不只转圈。原始输出存日志，失败时回显尾部。
+# 解析不到时保持真实进度不假装推进，显示当前阶段（最后一行）+ 持续增长的已用时。
+# 整体进度单调不回退（子任务百分比上下跳动时取历史最大值）。原始输出存日志。
+# 停滞检测：INSTALL_STALL_WARN_SECONDS（默认 60）无新输出 → 提示可能网络慢并显示真实输出尾部；
+# INSTALL_STALL_KILL_SECONDS（默认 0=不杀）无新输出 → 终止该命令并返回 124（供镜像回退等处理）；
+# INSTALL_CMD_TIMEOUT_SECONDS（默认 0=不限）为单命令总超时，超时同样终止并返回 124。
 # 用法：run_with_progress 阶段名 步内起始% 步内跨度% 命令...
 run_with_progress() {
   local label="$1" base=$2 span=$3; shift 3
   if [ "$DRY_RUN" = 1 ]; then say "[dry-run] $label：$*"; step_progress $((base + span)) "$label（dry-run）"; return 0; fi
   local log; log=$(mktemp "${TMPDIR:-/tmp}/qqbot-install.XXXXXX")
-  local start_ts=$(date +%s) rc=1 line clean pct frac elapsed stage=""
+  local start_ts; start_ts=$(date +%s)
+  local last_out_ts=$start_ts last_warn_ts=0
+  local rc=1 line clean pct frac=$base max_frac=$base max_pct="" elapsed stage="" stall=0
+  local stall_warn="${INSTALL_STALL_WARN_SECONDS:-60}"
+  local stall_kill="${INSTALL_STALL_KILL_SECONDS:-0}"
+  local cmd_timeout="${INSTALL_CMD_TIMEOUT_SECONDS:-0}"
+  local processed=0 total_lines=0 killed="" last_size=0 cur_size=0 tail_chunk=""
   step_progress "$base" "$label · 已用时 0s"
-  exec 3< <( "$@" </dev/null 2>&1; printf '__RC__%s\n' "$?" )
-  while :; do
-    if IFS= read -r -t 1 line <&3; then
-      case "$line" in __RC__*) rc="${line#__RC__}"; break ;; esac
-      printf '%s\n' "$line" >> "$log"
-      [ "${INSTALL_VERBOSE:-0}" = 1 ] && { clear_progress_line; printf '  %s\n' "$line"; }
-      clean=$(printf '%s' "$line" | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g; s/^[[:space:]]+//; s/[[:space:]]+$//')
-      [ -n "$clean" ] && stage=$(printf '%s' "$clean" | cut -c1-60)
-      pct=""
-      if [[ "$clean" =~ ([0-9]{1,3})% ]]; then pct=${BASH_REMATCH[1]}
-      elif [[ "$clean" =~ \(([0-9]+)/([0-9]+)\) ]] && [ "${BASH_REMATCH[2]}" -gt 0 ]; then
-        pct=$(( 100 * BASH_REMATCH[1] / BASH_REMATCH[2] ))
-      fi
-      elapsed=$(( $(date +%s) - start_ts ))
-      if [ -n "$pct" ]; then
-        [ "$pct" -gt 100 ] && pct=100
-        frac=$(( base + span * pct / 100 ))
-        step_progress "$frac" "$label ${pct}% · ${stage} · 已用时 ${elapsed}s"
-      else
-        # 无百分比可解析：按已用时渐近推进（上限为本段 90%），并明示阶段与已用时
-        frac=$(( base + span * 90 * elapsed / (elapsed + 30) / 100 ))
-        step_progress "$frac" "$label · ${stage:-处理中} · 已用时 ${elapsed}s"
-      fi
-    else
-      local st=$?
-      if [ "$st" -gt 128 ]; then
-        elapsed=$(( $(date +%s) - start_ts ))
-        frac=$(( base + span * 90 * elapsed / (elapsed + 30) / 100 ))
-        step_progress "$frac" "$label · ${stage:-处理中} · 已用时 ${elapsed}s"
-        continue
-      fi
-      break
+  # setsid 建独立进程组，停滞/超时时能整组终止（含其子进程）；无 setsid 则直接后台运行。
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$@" </dev/null >"$log" 2>&1 &
+  else
+    "$@" </dev/null >"$log" 2>&1 &
+  fi
+  local pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    # 处理日志新增行
+    total_lines=$(wc -l < "$log" 2>/dev/null || echo 0); total_lines=${total_lines//[[:space:]]/}
+    if [ "$total_lines" -gt "$processed" ]; then
+      while IFS= read -r line; do
+        [ "${INSTALL_VERBOSE:-0}" = 1 ] && { clear_progress_line; printf '  %s\n' "$line"; }
+        clean=$(printf '%s' "$line" | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g; s/\r.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//')
+        [ -n "$clean" ] && stage=$(truncate_disp "$clean" 48)
+        pct=""
+        if [[ "$clean" =~ ([0-9]{1,3})% ]]; then pct=${BASH_REMATCH[1]}
+        elif [[ "$clean" =~ \(([0-9]+)/([0-9]+)\) ]] && [ "${BASH_REMATCH[2]}" -gt 0 ]; then
+          pct=$(( 100 * BASH_REMATCH[1] / BASH_REMATCH[2] ))
+        fi
+        if [ -n "$pct" ]; then
+          [ "$pct" -gt 100 ] && pct=100
+          if [ -z "$max_pct" ] || [ "$pct" -gt "$max_pct" ]; then max_pct=$pct; fi
+        fi
+      done <<EOF_LINES
+$(sed -n "$((processed + 1)),${total_lines}p" "$log")
+EOF_LINES
+      processed=$total_lines
+      last_out_ts=$(date +%s)
     fi
+    # 无换行的进度输出（如 \r 刷新）也要算活动，并从尾部解析百分比/阶段，避免误判停滞。
+    cur_size=$(stat -c%s "$log" 2>/dev/null || stat -f%z "$log" 2>/dev/null || echo 0)
+    if [ "$cur_size" != "$last_size" ]; then
+      last_size=$cur_size; last_out_ts=$(date +%s)
+      tail_chunk=$(tail -c 512 "$log" 2>/dev/null | tr '\r' '\n' | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' | grep -v '^[[:space:]]*$' | tail -n 1)
+      if [ -n "$tail_chunk" ]; then
+        stage=$(truncate_disp "$(printf '%s' "$tail_chunk" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')" 48)
+        if [[ "$tail_chunk" =~ ([0-9]{1,3})% ]]; then
+          pct=${BASH_REMATCH[1]}; [ "$pct" -gt 100 ] && pct=100
+          if [ -z "$max_pct" ] || [ "$pct" -gt "$max_pct" ]; then max_pct=$pct; fi
+        fi
+      fi
+    fi
+    elapsed=$(( $(date +%s) - start_ts ))
+    stall=$(( $(date +%s) - last_out_ts ))
+    # 真实进度：有解析到的百分比才推进（单调取最大值）；没有就停在起始值，只让已用时增长。
+    if [ -n "$max_pct" ]; then frac=$(( base + span * max_pct / 100 )); else frac=$base; fi
+    [ "$frac" -gt "$max_frac" ] && max_frac=$frac
+    if [ "$stall" -ge "$stall_warn" ]; then
+      step_progress "$max_frac" "$label · 无输出 ${stall}s · 已用时 ${elapsed}s"
+      if [ $(( $(date +%s) - last_warn_ts )) -ge "$stall_warn" ]; then
+        last_warn_ts=$(date +%s)
+        warn "$label 已 ${stall}s 无新输出（已用时 ${elapsed}s），可能网络慢或源站无响应；其最近输出："
+        tail -n 5 "$log" | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g; s/^/  /'
+        if [ "$stall_kill" -gt 0 ]; then
+          say "若再无输出，满 ${stall_kill}s 将终止本次尝试并走回退处理（可设 INSTALL_STALL_KILL_SECONDS 调整）。"
+        else
+          say "仍在等待；长时间不动可 Ctrl+C 中断后重跑（幂等），或换网络/镜像再试。"
+        fi
+      fi
+    elif [ -n "$max_pct" ]; then
+      step_progress "$max_frac" "$label ${max_pct}% · ${stage} · 已用时 ${elapsed}s"
+    else
+      step_progress "$max_frac" "$label · ${stage:-处理中} · 已用时 ${elapsed}s"
+    fi
+    # 停滞终止 / 总超时
+    if [ "$stall_kill" -gt 0 ] && [ "$stall" -ge "$stall_kill" ]; then killed="停滞 ${stall}s"; break; fi
+    if [ "$cmd_timeout" -gt 0 ] && [ "$elapsed" -ge "$cmd_timeout" ]; then killed="总超时 ${elapsed}s"; break; fi
+    sleep 0.25
   done
-  exec 3<&-
+  if [ -n "$killed" ]; then
+    warn "$label $killed，终止本次尝试（进程组 $pid）。"
+    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+    sleep 2
+    kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null; rc=124
+  else
+    wait "$pid"; rc=$?
+  fi
   elapsed=$(( $(date +%s) - start_ts ))
   if [ "$rc" != 0 ]; then
-    warn "$label 失败（退出码 $rc，已用时 ${elapsed}s），最后输出："
-    tail -n 20 "$log" | sed 's/^/  /'
+    warn "$label 未成功（退出码 $rc，已用时 ${elapsed}s），最后输出："
+    tail -n 20 "$log" | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g; s/^/  /'
   else
     step_progress $((base + span)) "$label 完成 · 已用时 ${elapsed}s"
   fi
@@ -190,8 +323,8 @@ download_with_progress() {
       frac=$(( base + span * pct / 100 ))
       step_progress "$frac" "$label $(human_bytes "$size")/$(human_bytes "$total") ${pct}% · 速度 $(human_bytes "$speed")/s · 已用时 ${elapsed}s"
     else
-      frac=$(( base + span * 90 * elapsed / (elapsed + 30) / 100 ))
-      step_progress "$frac" "$label 已下载 $(human_bytes "$size") · 速度 $(human_bytes "$speed")/s · 已用时 ${elapsed}s"
+      # 总大小未知：不假装推进，保持起始进度，已下载量/速度/已用时如实增长。
+      step_progress "$base" "$label 已下载 $(human_bytes "$size") · 速度 $(human_bytes "$speed")/s · 已用时 ${elapsed}s"
     fi
   done
   wait "$pid"; local rc=$?
@@ -207,7 +340,7 @@ download_with_progress() {
 
 # 仅演示进度展示（模拟下载与各步推进，不改动系统）
 if [ "$PROGRESS_DEMO" = 1 ]; then
-  say "进度展示演示（模拟数据，不改动系统）"
+  say "进度演示（模拟，不改系统）"
   step_begin 1; sleep 0.3; step_done "环境：非 root，包管理器 apt-get"
   step_begin 2
   for p in 10 35 60 85 100; do step_progress "$p" "安装系统包 ${p}% · Setting up curl · 已用时 $((p/10))s"; sleep 0.3; done
@@ -222,7 +355,7 @@ if [ "$PROGRESS_DEMO" = 1 ]; then
   for p in 25 55 90 100; do step_progress "$p" "克隆项目 Receiving objects: ${p}% · 已用时 $((p/25))s"; sleep 0.25; done
   step_done "已克隆"
   step_begin 5
-  for e in 1 3 6 9; do step_progress $((e*9)) "安装项目依赖 · Resolving dependencies · 已用时 ${e}s"; sleep 0.3; done
+  for e in 1 3 6 9; do step_progress 0 "安装项目依赖 · Resolving dependencies · 已用时 ${e}s"; sleep 0.3; done
   step_progress 100 "安装项目依赖完成 · 已用时 10s"; step_done
   step_begin 6; step_progress 50 "已填 3/6 项"; sleep 0.3; step_progress 100 "已填 6/6 项"; step_done
   step_begin 7; step_progress 100 ".env + config.json 已生成"; step_done
@@ -333,13 +466,35 @@ step_begin 5
 if [ "$SKIP_DEPS" = 1 ]; then
   step_done "已跳过（--skip-deps）"
 else
-  say "安装项目依赖…"
+  say "安装项目依赖…（默认源停滞/失败会自动换 npmmirror 镜像重试）"
+  # 停滞 60s 提示、120s 终止本次尝试走镜像；单次总超时 900s。均可用环境变量调整。
+  export INSTALL_STALL_WARN_SECONDS="${INSTALL_STALL_WARN_SECONDS:-60}"
+  export INSTALL_STALL_KILL_SECONDS="${INSTALL_DEPS_STALL_KILL_SECONDS:-120}"
+  export INSTALL_CMD_TIMEOUT_SECONDS="${INSTALL_DEPS_TIMEOUT_SECONDS:-900}"
+  DEPS_OK=0
   if [ "$RUNTIME" = bun ]; then
-    (cd "$INSTALL_DIR" && run_with_progress "bun install" 0 100 bun install) || warn "bun install 未成功"
+    if (cd "$INSTALL_DIR" && run_with_progress "bun install（默认源）" 0 70 bun install); then
+      DEPS_OK=1
+    else
+      warn "bun install 默认源未成功，换 npmmirror 镜像重试…"
+      (cd "$INSTALL_DIR" && run_with_progress "bun install（npmmirror）" 70 30 bun install --registry https://registry.npmmirror.com) && DEPS_OK=1
+    fi
   else
-    (cd "$INSTALL_DIR" && run_with_progress "npm install" 0 100 npm install --no-audit --no-fund) || warn "npm install 未成功"
+    if (cd "$INSTALL_DIR" && run_with_progress "npm install（默认源）" 0 70 npm install --no-audit --no-fund); then
+      DEPS_OK=1
+    else
+      warn "npm install 默认源未成功，换 npmmirror 镜像重试…"
+      (cd "$INSTALL_DIR" && run_with_progress "npm install（npmmirror）" 70 30 npm install --no-audit --no-fund --registry https://registry.npmmirror.com) && DEPS_OK=1
+    fi
   fi
-  step_done "项目依赖安装结束"
+  unset INSTALL_STALL_KILL_SECONDS INSTALL_CMD_TIMEOUT_SECONDS
+  if [ "$DEPS_OK" = 1 ]; then
+    step_progress 100 "项目依赖完成"
+    step_done "项目依赖安装完成"
+  else
+    warn "项目依赖两个源都未成功（上方有真实输出尾部）。可换网络后重跑本脚本（幂等），或手动：cd $INSTALL_DIR && $RUNTIME install --registry https://registry.npmmirror.com"
+    step_done "项目依赖未成功（见上方警告）"
+  fi
 fi
 
 # ================= 6/9 API 节点配置 =================
