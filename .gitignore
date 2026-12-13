@@ -36,3 +36,7 @@ secrets/
 *.log
 logs/
 .DS_Store
+
+# 本地功能配置（install.sh 生成，模板见 config.example.json）
+config.json
+nohup.log

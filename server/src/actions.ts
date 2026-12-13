@@ -4,6 +4,8 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { asc, desc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
+import { APP_CONFIG } from "./app-config";
+const CFG = APP_CONFIG; // 全部可控参数来自 config.json（configure.mjs 同步生成）
 
 type Group = typeof schema.groups.$inferSelect;
 type Character = typeof schema.characters.$inferSelect;
@@ -29,7 +31,7 @@ return String(h >>> 0);
 // ---------- 每角色上下文包槽位（真实的拼装缓存；云端模型 KV 由服务商管理，不假装命中） ----------
 type Slot = { key: string; groupId: number; characterId: number; name: string; hash: string; cardText: string; uses: number; warmedAt: number; lastUsedAt: number};
 const SLOTS = new Map<string, Slot>();
-const SLOT_CAP = 6;
+const SLOT_CAP = CFG.chat.slotCap;
 let slotEvictions = 0;
 function slotPut(slot: Slot) {
 if (!SLOTS.has(slot.key) && SLOTS.size >= SLOT_CAP) {
@@ -119,7 +121,7 @@ async function callCustomApi(
 ): Promise<string> {
   const endpoint = normalizeEndpoint(profile.baseUrl);
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 90_000);
+  const timer = setTimeout(() => ctrl.abort(), CFG.api.timeoutMs);
   let res: Response;
   try {
     res = await fetch(endpoint, {
@@ -454,7 +456,7 @@ export const Actions = {
         name: z.string().trim().min(1).max(30), tagline: z.string().max(60).default(""),
         description: z.string().max(2000).default(""), personality: z.string().max(1000).default(""),
         scenario: z.string().max(1000).default(""), example: z.string().max(2000).default(""),
-        talkativeness: z.number().int().min(0).max(100).default(50),
+        talkativeness: z.number().int().min(0).max(100).default(CFG.chat.defaultTalkativeness),
       })).min(1).max(8),
       lore: z.array(z.object({
         title: z.string().max(60).default(""), keywords: z.string().max(300),
@@ -469,7 +471,7 @@ export const Actions = {
       const colors = ["#e8a33d", "#5b8def", "#e86a92", "#3fb68b", "#9b7ede", "#e07b39", "#4aa3c7", "#d6455b"];
       const [group] = await db.insert(schema.groups).values({
         packKey: "custom", title: args.title.trim(), subtitle: args.subtitle.trim(),
-        kind: "group", strategy: "natural", cardMode: "swap", includeNames: 1,
+        kind: "group", strategy: CFG.chat.defaultStrategy, cardMode: CFG.chat.defaultCardMode, includeNames: CFG.chat.includeNames ? 1 : 0,
         scenarioOverride: args.scenario.trim(), apiProfileId: args.apiProfileId,
         globalRegex: JSON.stringify([{ pattern: "\\n{3,}", replacement: "\\n\\n", enabled: true }]),
       }).returning();
@@ -523,8 +525,8 @@ export const Actions = {
       apiKey: z.string().max(500).default(""),
       clearKey: z.boolean().default(false),
       model: z.string().trim().min(1).max(120),
-      temperature: z.number().min(0).max(2).default(0.8),
-      maxTokens: z.number().int().min(64).max(32000).default(800),
+      temperature: z.number().min(0).max(2).default(CFG.api.defaultTemperature),
+      maxTokens: z.number().int().min(64).max(32000).default(CFG.api.defaultMaxTokens),
       makeActive: z.boolean().default(false),
     }),
     response: z.object({ id: z.number(), profiles: z.array(apiProfileOut) }),
@@ -600,8 +602,8 @@ export const Actions = {
       baseUrl: z.string().trim().max(500).default(""),
       apiKey: z.string().max(500).default(""),
       model: z.string().trim().max(120).default(""),
-      temperature: z.number().min(0).max(2).default(0.8),
-      maxTokens: z.number().int().min(64).max(32000).default(800),
+      temperature: z.number().min(0).max(2).default(CFG.api.defaultTemperature),
+      maxTokens: z.number().int().min(64).max(32000).default(CFG.api.defaultMaxTokens),
     }),
     response: z.object({
       ok: z.boolean(), message: z.string(), latencyMs: z.number(), sample: z.string(),
@@ -627,7 +629,7 @@ export const Actions = {
       }
       const started = Date.now();
       try {
-        const sample = await callCustomApi(profile, "你是一个连通性测试。", "只回复 OK", { maxTokens: 128, temperature: 0 });
+        const sample = await callCustomApi(profile, "你是一个连通性测试。", "只回复 OK", { maxTokens: CFG.api.testMaxTokens, temperature: 0 });
         return {
           ok: true, latencyMs: Date.now() - started, sample: sample.slice(0, 80),
           message: `连通了，模型 ${profile.model} 有回应`,
@@ -676,13 +678,13 @@ export const Actions = {
       const { db, group, chars } = await loadGroup(ctx, args.groupId);
       const allMsgs = await db.select().from(schema.messages)
         .where(eq(schema.messages.groupId, group.id)).orderBy(asc(schema.messages.id));
-      const msgs = allMsgs.slice(-400);
+      const msgs = allMsgs.slice(-CFG.chat.historyLoadLimit);
       const lore = await db.select().from(schema.loreEntries)
         .where(eq(schema.loreEntries.groupId, group.id)).orderBy(asc(schema.loreEntries.insertionOrder));
       const summaries = await db.select().from(schema.summaries)
         .where(eq(schema.summaries.groupId, group.id)).orderBy(desc(schema.summaries.id));
       const visible = allMsgs.filter((m) => m.hidden === 0);
-      const historyText = visible.slice(-40).map((m) => `${m.speakerName}：${m.content}`).join("\n");
+      const historyText = visible.slice(-CFG.chat.contextMessages).map((m) => `${m.speakerName}：${m.content}`).join("\n");
       const cards = chars.filter((c) => c.enabled === 1).map((c) => cardTextOf(c, group.scenarioOverride));
       const cardsJoin = estimateTokens(cards.join("\n"));
       const cardsSwap = cards.length ? Math.round(cardsJoin / cards.length) : 0;
@@ -727,7 +729,7 @@ export const Actions = {
 
   sendMessage: defineAction({
     description: "Appends the user message to the shared record and plans who speaks next (handles /trigger and /sendas).",
-    request: z.object({ groupId: z.number().int(), text: z.string().trim().min(1).max(2000) }),
+    request: z.object({ groupId: z.number().int(), text: z.string().trim().min(1).max(CFG.chat.maxMessageChars) }),
     response: planResponse,
     async handler(ctx, args) {
       const { db, group, chars } = await loadGroup(ctx, args.groupId);
@@ -803,9 +805,9 @@ if (!speaker) throw new Error("这位成员不在群里了");
 const allMsgs = await db.select().from(schema.messages)
 .where(eq(schema.messages.groupId, group.id)).orderBy(asc(schema.messages.id));
 const visible = allMsgs.filter((m) => m.hidden === 0);
-const recent = visible.slice(-40);
+const recent = visible.slice(-CFG.chat.contextMessages);
 const lore = await db.select().from(schema.loreEntries).where(eq(schema.loreEntries.groupId, group.id));
-const activated = scanLore(lore, visible.slice(-12), group.includeNames === 1, chars);
+const activated = scanLore(lore, visible.slice(-CFG.chat.loreScanMessages), group.includeNames === 1, chars);
 const injected = activated.filter((a) =>!a.suppressed);
 const [latestSummary] = await db.select().from(schema.summaries)
 .where(eq(schema.summaries.groupId, group.id)).orderBy(desc(schema.summaries.id)).limit(1);
@@ -1024,7 +1026,7 @@ const carried = msgs.reverse()
 const [solo] = await db.insert(schema.groups).values({
 packKey: "custom", title: c.name, subtitle: group.subtitle, apiProfileId: group.apiProfileId, kind: "solo",
 sourceGroupId: group.id, soloName: c.name, carriedContext: carried,
-strategy: "natural", cardMode: "swap", includeNames: 1,
+strategy: CFG.chat.defaultStrategy, cardMode: CFG.chat.defaultCardMode, includeNames: CFG.chat.includeNames ? 1 : 0,
 scenarioOverride: group.scenarioOverride,
 globalRegex: group.globalRegex,
 }).returning();
@@ -1096,7 +1098,7 @@ return { groupId: solo.id};
       color: z.string().max(20).default("#e8a33d"),
       description: z.string().max(2000).default(""), personality: z.string().max(1000).default(""),
       scenario: z.string().max(1000).default(""), example: z.string().max(2000).default(""),
-      talkativeness: z.number().int().min(0).max(100).default(50),
+      talkativeness: z.number().int().min(0).max(100).default(CFG.chat.defaultTalkativeness),
       status: z.array(z.object({ label: z.string().max(20), value: z.string().max(30) })).max(6).default([]),
       scopedRegex: z.array(z.object({
         pattern: z.string().max(300), replacement: z.string().max(300),
@@ -1186,7 +1188,7 @@ return { groupId: solo.id};
 
   summarize: defineAction({
     description: "Compresses older messages into a structured memory shard and hides the covered messages.",
-    request: z.object({ groupId: z.number().int(), keepRecent: z.number().int().min(2).max(20).default(6) }),
+    request: z.object({ groupId: z.number().int(), keepRecent: z.number().int().min(2).max(20).default(CFG.chat.summaryKeepRecent) }),
     response: z.object({ ok: z.boolean(), covered: z.number(), notice: z.string() }),
     async handler(ctx, args) {
       const { db, group } = await loadGroup(ctx, args.groupId);
@@ -1194,7 +1196,7 @@ return { groupId: solo.id};
         .where(eq(schema.messages.groupId, group.id)).orderBy(asc(schema.messages.id));
       const visible = all.filter((m) => m.hidden === 0 && m.role !== "system");
       const toCover = visible.slice(0, Math.max(0, visible.length - args.keepRecent));
-      if (toCover.length < 4) return { ok: false, covered: 0, notice: "记录还不长，不用清理" };
+      if (toCover.length < CFG.chat.summaryMinMessages) return { ok: false, covered: 0, notice: "记录还不长，不用清理" };
       const [prev] = await db.select().from(schema.summaries)
         .where(eq(schema.summaries.groupId, group.id)).orderBy(desc(schema.summaries.id)).limit(1);
       const transcript = toCover.map((m) =>
@@ -1205,7 +1207,7 @@ return { groupId: solo.id};
       if (profile) {
         const rawText = await callCustomApi(profile,
           "你负责压缩聊天记录。只输出一个 JSON 对象，不要解释，不要代码围栏。键为 timeline、events、characterStates、relationships、openThreads、worldNotes，值都是中文字符串。",
-          shardPrompt, { maxTokens: Math.max(profile.maxTokens, 1200), temperature: 0.2 });
+          shardPrompt, { maxTokens: Math.max(profile.maxTokens, CFG.api.summaryMinMaxTokens), temperature: CFG.api.summaryTemperature });
         const jsonText = rawText.slice(rawText.indexOf("{"), rawText.lastIndexOf("}") + 1);
         let parsed: Record<string, unknown>;
         try { parsed = JSON.parse(jsonText) as Record<string, unknown>; }

@@ -34,8 +34,8 @@ const checkOnly = has("--check");
 const force = has("--force");
 
 // ---------- 配置 ----------
-let config = { repo: "hazure/qqbot-ayasanko", branch: "main", autoUpdate: true, checkOnStart: true };
-try { config = { ...config, ...JSON.parse(readFileSync(join(root, "update.config.json"), "utf8")) }; } catch {}
+const { loadConfig } = await import("./config.mjs");
+const config = loadConfig(root).update; // config.json 的 update 节（兼容旧 update.config.json）
 const repo = process.env.UPDATE_REPO || config.repo;
 const branch = process.env.UPDATE_BRANCH || config.branch;
 const baseUrl = (opt("--base-url") || process.env.UPDATE_BASE_URL ||
@@ -51,7 +51,8 @@ function safeRel(p) {
   const parts = p.split("/");
   if (parts.some((s) => s === ".." || s === "" || s === ".git" || s === "node_modules")) return false;
   const base = parts[parts.length - 1];
-  if (/^\.env/.test(base) || /\.(db|sqlite|sqlite3|log)$/.test(base)) return false;
+  if ((/^\.env/.test(base) && base !== ".env.example") || /\.(db|sqlite|sqlite3|log)$/.test(base)) return false;
+  if (p === "config.json" || base === "app-config.ts") return false; // 本地配置与生成文件，更新永不触碰
   if (p === "version.json") return false; // 清单本身最后单独写入
   return true;
 }
@@ -123,7 +124,7 @@ async function main() {
     return { updated: false, diff: d };
   }
   if (checkOnly) { log("--check 模式：仅报告，不修改任何文件。"); return { updated: false, diff: d }; }
-  if (!config.autoUpdate && !force) { log("update.config.json 中 autoUpdate=false，已跳过自动更新。"); return { updated: false, diff: d }; }
+  if (!config.autoUpdate && !force) { log("config.json 中 update.autoUpdate=false，已跳过自动更新。"); return { updated: false, diff: d }; }
 
   // 1) 下载到暂存目录并逐文件校验（此阶段不碰本地文件）
   const staging = join(root, ".update-staging");

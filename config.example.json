@@ -1,0 +1,50 @@
+{
+  "server": {
+    "_comment": "服务：port 端口 / host 监听地址 / dataDir 数据目录 / logLevel 日志级别(debug|info|warn|error) / serve 是否常驻 HTTP 服务",
+    "port": 3000,
+    "host": "0.0.0.0",
+    "dataDir": "data",
+    "logLevel": "info",
+    "serve": true
+  },
+  "update": {
+    "_comment": "自动更新：autoUpdate 发现新版自动应用 / checkOnStart 启动时检查 / repo 仓库 / branch 分支 / intervalHours 运行中定时检查间隔小时(0=关)",
+    "autoUpdate": true,
+    "checkOnStart": true,
+    "repo": "hazure/qqbot-ayasanko",
+    "branch": "main",
+    "intervalHours": 12
+  },
+  "api": {
+    "_comment": "API 节点非敏感默认值：defaultBaseUrl/defaultModel/defaultTemperature/defaultMaxTokens 新建配置预填；timeoutMs 请求超时；testMaxTokens 连通测试输出上限；summaryTemperature/summaryMinMaxTokens 摘要生成参数。API Key 不在此，只在 .env",
+    "defaultBaseUrl": "https://api.deepseek.com/v1",
+    "defaultModel": "deepseek-chat",
+    "defaultTemperature": 0.8,
+    "defaultMaxTokens": 800,
+    "timeoutMs": 90000,
+    "testMaxTokens": 128,
+    "summaryTemperature": 0.2,
+    "summaryMinMaxTokens": 1200
+  },
+  "chat": {
+    "_comment": "群聊：contextMessages 每轮注入上下文条数 / loreScanMessages 世界书扫描条数 / historyLoadLimit 历史加载上限 / slotCap 角色卡槽位容量 / defaultStrategy 新故事选人策略(natural|manual|list|pooled) / defaultCardMode 角色卡模式(swap|join) / includeNames 名字触发世界书 / defaultTalkativeness 新角色健谈度 / summaryKeepRecent 摘要保留最近条数 / summaryMinMessages 摘要最少消息数 / maxMessageChars 单条消息字数上限",
+    "contextMessages": 40,
+    "loreScanMessages": 12,
+    "historyLoadLimit": 400,
+    "slotCap": 6,
+    "defaultStrategy": "natural",
+    "defaultCardMode": "swap",
+    "includeNames": true,
+    "defaultTalkativeness": 50,
+    "summaryKeepRecent": 6,
+    "summaryMinMessages": 4,
+    "maxMessageChars": 2000
+  },
+  "client": {
+    "_comment": "前端：watchIntervalMs 看戏模式间隔 / noticeMs 提示显示时长 / longPressMs 长按触发时长 / draftDebounceMs 草稿保存防抖",
+    "watchIntervalMs": 5000,
+    "noticeMs": 4200,
+    "longPressMs": 520,
+    "draftDebounceMs": 300
+  }
+}

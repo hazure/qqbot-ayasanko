@@ -1,1 +1,7 @@
-{"autoUpdate":true,"branch":"main","checkOnStart":true,"repo":"hazure/qqbot-ayasanko"}
+{
+  "_comment": "旧版兼容文件：自动更新配置已统一到 config.json 的 update 节，本文件仅作兜底",
+  "autoUpdate": true,
+  "branch": "main",
+  "checkOnStart": true,
+  "repo": "hazure/qqbot-ayasanko"
+}

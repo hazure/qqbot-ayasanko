@@ -14,7 +14,7 @@ const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const version = process.argv[2] || pkg.version;
 
 const EXCLUDE_DIRS = new Set([".git", "node_modules", "dist", "dist-cvm", ".update-staging", ".update-backup", ".harness", "audits", ".space-build", ".space-build-cvm", ".bun-cache"]);
-const EXCLUDE_FILE = /(^\.env|\.(db|sqlite|sqlite3|log|tsbuildinfo.*)$|^\.DS_Store$)/;
+const EXCLUDE_FILE = /(^\.env(?!\.example$)|\.(db|sqlite|sqlite3|log|tsbuildinfo.*)$|^\.DS_Store$|^config\.json$|^app-config\.ts$)/;
 
 const files = {};
 function walk(dir) {

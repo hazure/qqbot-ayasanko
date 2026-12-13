@@ -1,1 +1,37 @@
-{"dependencies":{"@tanstack/react-query":"5.100.10","drizzle-orm":"0.45.2","react":"19.2.5","react-dom":"19.2.5","recharts":"2.15.3","zod":"4.4.3"},"description":"AI 角色群聊：所有角色共享同一段聊天记录，每轮按调度策略选出一个角色，临时注入其角色卡生成回复。","devDependencies":{"@types/bun":"1.4.2","@types/react":"19.2.14","@types/react-dom":"19.2.3","tailwindcss":"4.1.13","tailwindcss-safe-area":"1.3.0","typescript":"5.6.3"},"name":"qqbot-ayasanko","packageManager":"bun@1.3.10","private":true,"scripts":{"build":"bun run build:server && bun run build:client","build:client":"bun ./client/build.mjs","build:server":"cd server && bun build ./src/actions.ts --target=bun --outfile=./dist/actions.js","manifest":"node scripts/make-manifest.mjs","start":"node scripts/start.mjs","typecheck":"bun x tsc --noEmit -p client/tsconfig.json && bun x tsc --noEmit -p server/tsconfig.json","update":"node scripts/update.mjs","update:check":"node scripts/update.mjs --check"},"type":"module","version":"1.0.0"}
+{
+  "dependencies": {
+    "@tanstack/react-query": "5.100.10",
+    "drizzle-orm": "0.45.2",
+    "react": "19.2.5",
+    "react-dom": "19.2.5",
+    "recharts": "2.15.3",
+    "zod": "4.4.3"
+  },
+  "description": "AI 角色群聊：所有角色共享同一段聊天记录，每轮按调度策略选出一个角色，临时注入其角色卡生成回复。",
+  "devDependencies": {
+    "@types/bun": "1.4.2",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "tailwindcss": "4.1.13",
+    "tailwindcss-safe-area": "1.3.0",
+    "typescript": "5.6.3"
+  },
+  "name": "qqbot-ayasanko",
+  "packageManager": "bun@1.3.10",
+  "private": true,
+  "scripts": {
+    "build": "bun run build:server && bun run build:client",
+    "build:client": "bun ./client/build.mjs",
+    "build:server": "cd server && bun build ./src/actions.ts --target=bun --outfile=./dist/actions.js",
+    "manifest": "node scripts/make-manifest.mjs",
+    "start": "node scripts/start.mjs",
+    "typecheck": "bun x tsc --noEmit -p client/tsconfig.json && bun x tsc --noEmit -p server/tsconfig.json",
+    "update": "node scripts/update.mjs",
+    "update:check": "node scripts/update.mjs --check",
+    "install": "bash install.sh",
+    "configure": "node scripts/configure.mjs",
+    "serve": "node scripts/serve.mjs"
+  },
+  "type": "module",
+  "version": "1.1.0"
+}

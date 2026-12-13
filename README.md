@@ -12,6 +12,31 @@
 - **自定义 API**：OpenAI 兼容接口，多套配置（Base URL / 密钥 / 模型 / 温度 / 最大 token），密钥仅服务端保存、界面只显示末四位；每个故事可单独选接口，未配置时用内置模型
 - **全自动更新**：见下文
 
+
+## 一键部署
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hazure/qqbot-ayasanko/main/install.sh | bash
+```
+
+脚本自动完成：检测并补齐依赖（系统包 curl/git/unzip 按 apt/dnf/yum/pacman/apk 安装；缺 Bun/Node≥18 时自动装 Bun 到用户目录；再装项目依赖）→ 交互询问 API 节点配置（接口地址 / API Key / 模型 / 温度 / 最大输出 / 端口，带默认值与校验）→ 生成配置 → 按权限生成 systemd 服务并自启运行：
+
+- **root**：系统级服务 `/etc/systemd/system/qqbot-ayasanko.service`，`systemctl enable --now`；
+- **非 root**：用户级服务 `~/.config/systemd/user/qqbot-ayasanko.service`，`systemctl --user enable --now` 并尝试 `loginctl enable-linger`（注销后继续运行）；
+- 无 systemd 时降级 nohup 后台启动。重复运行幂等，不覆盖已有配置与数据。
+
+非交互（自动化预填）：
+
+```bash
+API_BASE_URL=https://api.deepseek.com/v1 API_KEY=sk-xxx API_MODEL=deepseek-chat bash install.sh --non-interactive
+# 参数：--dir <目录> / --skip-service / --skip-deps / --dry-run（只演练不落地）
+```
+
+### 配置分工
+
+- **`.env`（敏感，600 权限，已 gitignore）**：API 节点配置，含 API Key，绝不进仓库。模板 `.env.example`。
+- **`config.json`（全部可控功能参数，已 gitignore）**：模板 `config.example.json`，每节带 `_comment` 说明。包含服务（端口/主机/数据目录/日志级别）、自动更新（开关/启动检查/仓库/分支/定时检查间隔）、API 非敏感默认值与超时、群聊（上下文条数/世界书扫描条数/历史上限/槽位容量/默认策略/角色卡模式/健谈度/摘要参数/消息字数上限）、前端（看戏间隔/提示时长/长按/防抖）。**代码实际读取**：`scripts/*` 直接读 config.json；服务端与前端经 `scripts/configure.mjs` 同步生成的 `app-config.ts` 读取——改完 config.json 后重跑 `node scripts/configure.mjs` 并重启服务即生效（install.sh 与启动流程会自动同步/读取）。字段校验范围等结构性限制不在配置内。
+
 ## 运行方式（如实说明）
 
 本仓库是 **Muse 空间（Space）源码**：服务端 `server/src/actions.ts` 依赖 Muse 内部运行时 SDK（`@hatch/space-sdk`，提供数据库、内置模型推理与类型化 RPC），该 SDK 不在 npm 公开分发。因此：
@@ -41,7 +66,7 @@ node scripts/update.mjs --force   # 版本相同也按清单修复差异文件
 node scripts/start.mjs            # 启动入口：先自动检查更新（可配置）
 ```
 
-配置在 `update.config.json`：`repo`（GitHub 仓库）、`branch`、`autoUpdate`（发现新版是否自动应用）、`checkOnStart`（启动时是否检查）。也可用环境变量 `UPDATE_REPO` / `UPDATE_BRANCH` / `UPDATE_BASE_URL` 覆盖。
+配置在 `config.json` 的 `update` 节：`repo`、`branch`、`autoUpdate`、`checkOnStart`、`intervalHours`（运行中定时检查）。也可用环境变量 `UPDATE_REPO` / `UPDATE_BRANCH` / `UPDATE_BASE_URL` 覆盖。本地 `config.json`、`.env` 与生成的 `app-config.ts` 更新时永不触碰。
 
 发布新版（维护者）：改完代码后运行 `node scripts/make-manifest.mjs <新版本号>` 重新生成清单，连同代码一起提交推送，用户端下次检查即自动更新。
 
@@ -57,5 +82,6 @@ server/src/    服务端（actions.ts 调度器核心、schema.ts 数据库结�
 drizzle/       数据库迁移
 scripts/       自动更新器、清单生成、启动入口
 version.json   版本 + 文件 sha256 清单
-update.config.json  自动更新配置
+config.example.json  全部功能参数模板（本地 config.json 由 install.sh 生成）
+install.sh     一键部署脚本
 ```

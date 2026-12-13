@@ -3,6 +3,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
+import { APP_CONFIG } from "./app-config";
+const CFG = APP_CONFIG; // 全部可控参数来自 config.json（configure.mjs 同步生成）
 const FIELDS = actionFields<typeof Actions>();
 
 type ApiProfile = Home["apiProfiles"][number];
@@ -101,7 +103,7 @@ export function App() {
   const toast = useCallback((text: string) => {
     setNotice(text);
     window.clearTimeout(noticeTimer.current);
-    noticeTimer.current = window.setTimeout(() => setNotice(""), 4200);
+    noticeTimer.current = window.setTimeout(() => setNotice(""), CFG.client.noticeMs);
   }, []);
   const home = useQuery({ queryKey: ["home"], queryFn: () => api.getHome({}) });
   const activeProfile = home.data?.apiProfiles.find((p) => p.isActive);
@@ -391,7 +393,7 @@ function ChatView({ groupId, onSwitchGroup, onHome, toast, home }: {
       } catch { toast("刚才没接上，稍后再试"); }
       busyRef.current = false; setBusy(false);
       if (watchRef.current) scheduleWatch();
-    }, 5000);
+    }, CFG.client.watchIntervalMs);
   }, [groupId, runQueue, toast]);
 
   const toggleWatch = () => {
@@ -455,7 +457,7 @@ function ChatView({ groupId, onSwitchGroup, onHome, toast, home }: {
       } else if (value.trim() && watchRef.current && watchQueuedRef.current) {
         setWatch(false); watchRef.current = false; // 已排队的那句不停，之后不再自动排
       }
-    }, 300);
+    }, CFG.client.draftDebounceMs);
   };
 
   const doRegenerate = async () => {
@@ -817,7 +819,7 @@ function MessageRow({ msg, sameSender, char, onLongPress, onAvatar }: {
   onLongPress: () => void; onAvatar: () => void;
 }) {
   const timer = useRef<number | undefined>(undefined);
-  const start = () => { timer.current = window.setTimeout(onLongPress, 520); };
+  const start = () => { timer.current = window.setTimeout(onLongPress, CFG.client.longPressMs); };
   const cancel = () => window.clearTimeout(timer.current);
   const pressProps = {
     onPointerDown: start, onPointerUp: cancel, onPointerLeave: cancel, onPointerCancel: cancel,
@@ -981,7 +983,7 @@ function ApiProfilesSheet({ profiles, toast, onClose, onChanged }: {
   onClose: () => void; onChanged: () => Promise<void>;
 }) {
   const [editing, setEditing] = useState<ApiProfile | null | "new">(profiles.length ? null : "new");
-  const [form, setForm] = useState({ name: "", baseUrl: "", apiKey: "", model: "", temperature: 0.8, maxTokens: 800, makeActive: true, clearKey: false });
+  const [form, setForm] = useState({ name: "", baseUrl: "", apiKey: "", model: "", temperature: CFG.api.defaultTemperature, maxTokens: CFG.api.defaultMaxTokens, makeActive: true, clearKey: false });
   const [error, setError] = useState("");
   const [testResult, setTestResult] = useState("");
   const [testing, setTesting] = useState(false);
@@ -990,7 +992,7 @@ function ApiProfilesSheet({ profiles, toast, onClose, onChanged }: {
   const startEdit = (p: ApiProfile | "new") => {
     setEditing(p); setError(""); setTestResult("");
     setForm(p === "new"
-      ? { name: "", baseUrl: "", apiKey: "", model: "", temperature: 0.8, maxTokens: 800, makeActive: profiles.length === 0, clearKey: false }
+      ? { name: "", baseUrl: "", apiKey: "", model: "", temperature: CFG.api.defaultTemperature, maxTokens: CFG.api.defaultMaxTokens, makeActive: profiles.length === 0, clearKey: false }
       : { name: p.name, baseUrl: p.baseUrl, apiKey: "", model: p.model, temperature: p.temperature, maxTokens: p.maxTokens, makeActive: p.isActive, clearKey: false });
   };
   const inputCls2 = "mt-1 w-full rounded-2xl px-3.5 py-2.5 text-sm leading-6 outline-none";
@@ -1167,7 +1169,7 @@ function StoryDesigner({ profiles, toast, onClose, onCreated }: {
   profiles: ApiProfile[]; toast: (t: string) => void;
   onClose: () => void; onCreated: (groupId: number) => Promise<void>;
 }) {
-  const blankChar = (): DraftChar => ({ name: "", tagline: "", description: "", personality: "", example: "", talkativeness: 50 });
+  const blankChar = (): DraftChar => ({ name: "", tagline: "", description: "", personality: "", example: "", talkativeness: CFG.chat.defaultTalkativeness });
   const [title, setTitle] = useState("");
   const [subtitle, setSubtitle] = useState("");
   const [scenario, setScenario] = useState("");
@@ -1645,7 +1647,7 @@ function CharacterEditor({ groupId, character, toast, refresh, onClose }: {
     name: character?.name ?? "", tagline: character?.tagline ?? "",
     description: character?.description ?? "", personality: character?.personality ?? "",
     scenario: character?.scenario ?? "", example: character?.example ?? "",
-    talkativeness: character?.talkativeness ?? 50,
+    talkativeness: character?.talkativeness ?? CFG.chat.defaultTalkativeness,
     statusText: (character?.status ?? []).map((s) => `${s.label} ${s.value}`).join("\n"),
     regexText: (character?.scopedRegex ?? []).map((r) => `${r.pattern} => ${r.replacement}${r.statusLabel ? ` | ${r.statusLabel}` : ""}`).join("\n"),
   });
